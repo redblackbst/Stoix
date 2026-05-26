@@ -1,10 +1,9 @@
 import os
-import warnings
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple, Type
 
 import absl.logging as absl_logging
-import orbax.checkpoint
+import orbax.checkpoint as ocp
 from chex import Numeric
 from jax import tree
 from omegaconf import DictConfig, OmegaConf
@@ -14,7 +13,7 @@ from stoix.base_types import StoixState
 # Keep track of the version of the checkpointer
 # Any breaking API changes should be reflected in the major version (e.g. v0.1 -> v1.0)
 # whereas minor versions (e.g. v0.1 -> v0.2) indicate backwards compatibility
-CHECKPOINTER_VERSION = 2.0
+CHECKPOINTER_VERSION = 3.0
 
 
 class Checkpointer:
@@ -50,20 +49,14 @@ class Checkpointer:
                 checkpoint_step % keep_period == 0. Defaults to None.
 
         """
-        # When we load an existing checkpoint, the sharding info is read from the checkpoint file,
-        # rather than from 'RestoreArgs'. This is desired behaviour, so we suppress the warning.
-        warnings.filterwarnings(
-            action="ignore",
-            category=UserWarning,
-            message="Couldn't find sharding info under RestoreArgs",
-        )
+        # Don't log checkpointing messages at INFO level, including manager setup.
+        absl_logging.set_verbosity(absl_logging.WARNING)
 
-        orbax_checkpointer = orbax.checkpoint.PyTreeCheckpointer()
         checkpoint_str = (
             checkpoint_uid if checkpoint_uid else datetime.now().strftime("%Y%m%d%H%M%S")
         )
 
-        options = orbax.checkpoint.CheckpointManagerOptions(
+        options = ocp.CheckpointManagerOptions(
             create=True,
             best_fn=lambda x: x["episode_return"],
             best_mode="max",
@@ -83,18 +76,14 @@ class Checkpointer:
             metadata = OmegaConf.to_container(metadata, resolve=True)
         metadata_json_ready = tree.map(get_json_ready, metadata)
 
-        self._manager = orbax.checkpoint.CheckpointManager(
+        self._manager = ocp.CheckpointManager(
             directory=os.path.join(os.getcwd(), rel_dir, model_name, checkpoint_str),
-            checkpointers=orbax_checkpointer,
             options=options,
             metadata={
                 "checkpointer_version": CHECKPOINTER_VERSION,
                 **(metadata_json_ready if metadata_json_ready is not None else {}),
             },
         )
-
-        # Don't log checkpointing messages (at INFO level)
-        absl_logging.set_verbosity(absl_logging.WARNING)
 
     def save(
         self,
@@ -118,12 +107,11 @@ class Checkpointer:
         """
         model_save_success: bool = self._manager.save(
             step=timestep,
-            items={
-                "learner_state": unreplicated_learner_state,
-            },
+            args=ocp.args.StandardSave({"learner_state": unreplicated_learner_state}),
             # TODO: Log other metrics if needed.
             metrics={"episode_return": float(episode_return)},
         )
+        self._manager.wait_until_finished()
         return model_save_success
 
     def restore_params(
@@ -153,13 +141,14 @@ class Checkpointer:
         # We want to ensure `major` versions match, but allow `minor` versions to differ
         # i.e. v0.1 and 0.2 are compatible, but v1.0 and v2.0 are not
         # Any breaking API changes should be reflected in the major version
-        assert (self._manager.metadata()["checkpointer_version"] // 1) == (
+        assert (self._manager.metadata().custom_metadata["checkpointer_version"] // 1) == (
             CHECKPOINTER_VERSION // 1
         ), "Loaded checkpoint was created with a different major version of the checkpointer."
 
         # Restore the checkpoint, either the n-th (if specified) or just the latest
         restored_checkpoint = self._manager.restore(
-            timestep if timestep else self._manager.latest_step()
+            timestep if timestep else self._manager.latest_step(),
+            args=ocp.args.StandardRestore(),
         )
 
         # Dictionary of the restored learner state
@@ -184,4 +173,4 @@ class Checkpointer:
         Returns:
             DictConfig: metadata of the checkpoint.
         """
-        return DictConfig(self._manager.metadata())
+        return DictConfig(self._manager.metadata().custom_metadata)
