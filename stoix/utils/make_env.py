@@ -33,6 +33,7 @@ def make(config: DictConfig) -> Tuple[Environment, Environment]:
     scenario_name = config_env.pop("scenario").name
     env_kwargs = config_env.pop("kwargs", {})
     config_env.pop("eval_metric", None)
+    config_env.pop("solved_return_threshold", None)
     wrapper = config_env.pop("wrapper", None)
 
     core_wrapper_args = dict(
