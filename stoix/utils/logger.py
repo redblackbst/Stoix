@@ -20,7 +20,6 @@ from neptune.utils import stringify_unsupported
 from omegaconf import DictConfig, OmegaConf
 from pandas.io.json._normalize import _simple_json_normalize as flatten_dict
 from rich.pretty import pprint
-from tensorboard_logger import configure, log_value
 
 from stoix.base_types import Metrics
 
@@ -311,15 +310,19 @@ class TensorboardLogger(BaseLogger):
         tb_exp_path = get_logger_path(system_name, "tensorboard")
         tb_logs_path = os.path.join(base_exp_path, Path(tb_exp_path, unique_token))
 
-        configure(tb_logs_path)
-        self.log = log_value
+        from tensorboardX import SummaryWriter
+
+        self.writer = SummaryWriter(tb_logs_path)
 
     def log_stat(self, key: str, value: float, step: int, eval_step: int, event: LogEvent) -> None:
         t = step if event != LogEvent.EVAL else eval_step
-        self.log(f"{event.value}/{key}", value, t)
+        self.writer.add_scalar(f"{event.value}/{key}", value, t)
 
     def log_config(self, config: Dict) -> None:
         ...
+
+    def stop(self) -> None:
+        self.writer.close()
 
 
 class JsonLogger(BaseLogger):
