@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from typing import Any
 
 import chex
@@ -6,7 +7,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from colorama import Fore, Style
-from jax._src.pjit import JitWrapped
 
 
 def scale_gradient(g: chex.Array, scale: float = 1) -> chex.Array:
@@ -66,7 +66,7 @@ def unreplicate_batch_dim(x: chex.ArrayTree) -> chex.ArrayTree:
 
 
 def aot_compile(
-    fn_to_compile: JitWrapped,
+    fn_to_compile: Callable[..., Any],
     fn_name: str,
     *args: Any,
     **kwargs: Any,

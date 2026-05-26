@@ -475,7 +475,7 @@ def get_sebulba_eval_fn(
                 # find the first instance of done to get the metrics at that timestep, we don't
                 # care about subsequent steps because we only the results from the first episode
                 done_idx = np.argmax(dones, axis=0)
-                metrics = jax.tree_map(lambda m: m[done_idx, np.arange(n_parallel_envs)], metrics)
+                metrics = jax.tree.map(lambda m: m[done_idx, np.arange(n_parallel_envs)], metrics)
                 del metrics["is_terminal_step"]  # unneeded for logging
 
                 return key, metrics
@@ -488,7 +488,7 @@ def get_sebulba_eval_fn(
             key, metric = _run_episodes(key)
             metrics.append(metric)
 
-        metrics: Dict = jax.tree_map(
+        metrics: Dict = jax.tree.map(
             lambda *x: np.array(x).reshape(-1), *metrics
         )  # flatten metrics
         return metrics
