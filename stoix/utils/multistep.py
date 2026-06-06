@@ -37,18 +37,20 @@ def batch_truncated_generalized_advantage_estimation(
     received after acting in state sₜ, while the PPO paper uses rₜ.
 
     Args:
-        r_t: Rewards tensor at times [1, k] with shape [B, T] for batch-major or [T, B]
-            for time-major, where B is batch size and T is the number of time steps.
+        r_t: Rewards tensor at times [1, k] with shape [..., T] for batch-major
+            or [T, ...] for time-major, where ``...`` is any number of batch
+            dimensions and T is the number of time steps.
         discount_t: Discount tensor at times [1, k] with the same shape as r_t.
         lambda_: Mixing parameter; a scalar or tensor at times [1, k] with the same
             shape as r_t.
-        values: Values tensor at times [0, k] with shape [B, T+1] for batch-major or
-        [T+1, B] for time-major. Contains one more element than r_t along the time
-        dimension. If None, the v_tm1 and v_t arguments must be provided. This is if
-        truncation is not used, since in truncation special bootstrap values must be
-        provided. This interface is just for convenience.
-        v_tm1: Values tensor at times [0, k-1] with shape [B, T] for batch-major or
-            [T, B] for time-major. These are the baseline values for the current states.
+        values: Values tensor at times [0, k] with shape [..., T+1] for batch-major
+            or [T+1, ...] for time-major. Contains one more element than r_t along
+            the time dimension. If None, the v_tm1 and v_t arguments must be
+            provided. This is if truncation is not used, since in truncation
+            special bootstrap values must be provided. This interface is just for
+            convenience.
+        v_tm1: Values tensor at times [0, k-1] with shape [..., T] for batch-major
+            or [T, ...] for time-major. These are the baseline values for the current states.
             Important: These are the values to be subtracted from the r_t + v_t targets.
             Due to autoreset, these values must skip the last time step T, autoreset
             makes the timestep go as [0, 1, 2, ..., T-1, 0, 1, 2, ..., T-1, 0, 1, ...].
@@ -61,7 +63,7 @@ def batch_truncated_generalized_advantage_estimation(
         stop_target_gradients: bool indicating whether or not to apply stop gradient
             to targets.
         time_major: bool indicating whether the input tensors are in time-major format
-            (time dimension first) or batch-major format (batch dimension first).
+            (time dimension first) or batch-major format (time dimension last).
         standardize_advantages: bool indicating whether to standardize the advantages.
         truncation_t: Truncation indicators tensor at times [1, k] with the same shape
             as r_t, where 1 indicates a truncation point and 0 indicates a normal step.
@@ -82,35 +84,36 @@ def batch_truncated_generalized_advantage_estimation(
     if values is None:
         chex.assert_type([v_tm1, v_t], float)
     else:
-        chex.assert_rank([values], 2)
+        if values.ndim < 2:
+            raise AssertionError("values must have a time axis and at least one batch axis")
         chex.assert_type([values], float)
         if time_major:
             v_tm1 = values[:-1]
             v_t = values[1:]
         else:
-            v_tm1 = values[:, :-1]
-            v_t = values[:, 1:]
+            v_tm1 = values[..., :-1]
+            v_t = values[..., 1:]
 
-    chex.assert_rank([r_t, discount_t, v_tm1, v_t], 2)
+    if r_t.ndim < 2:
+        raise AssertionError("r_t must have a time axis and at least one batch axis")
     chex.assert_type([r_t, discount_t, v_tm1, v_t], float)
-    chex.assert_equal_shape([r_t, v_tm1, v_t])
+    chex.assert_equal_shape([r_t, discount_t, v_tm1, v_t])
     lambda_ = jnp.ones_like(discount_t) * lambda_  # If scalar, make into vector.
 
     # Default truncation_t to all zeros if not provided
     if truncation_t is None:
         truncation_t = jnp.zeros_like(discount_t)
     else:
-        chex.assert_rank([truncation_t], 2)
         chex.assert_equal_shape([truncation_t, discount_t])
         truncation_t = truncation_t.astype(float)
 
     if not time_major:
-        r_t = jnp.transpose(r_t, (1, 0))
-        discount_t = jnp.transpose(discount_t, (1, 0))
-        v_tm1 = jnp.transpose(v_tm1, (1, 0))
-        v_t = jnp.transpose(v_t, (1, 0))
-        lambda_ = jnp.transpose(lambda_, (1, 0))
-        truncation_t = jnp.transpose(truncation_t, (1, 0))
+        r_t = jnp.moveaxis(r_t, -1, 0)
+        discount_t = jnp.moveaxis(discount_t, -1, 0)
+        v_tm1 = jnp.moveaxis(v_tm1, -1, 0)
+        v_t = jnp.moveaxis(v_t, -1, 0)
+        lambda_ = jnp.moveaxis(lambda_, -1, 0)
+        truncation_t = jnp.moveaxis(truncation_t, -1, 0)
 
     # Use bootstrap_values directly for handling autoreset correctly
     delta_t = r_t + discount_t * v_t - v_tm1
@@ -124,7 +127,7 @@ def batch_truncated_generalized_advantage_estimation(
 
     _, advantage_t = jax.lax.scan(
         _body,
-        jnp.zeros(r_t.shape[1]),
+        jnp.zeros(r_t.shape[1:], dtype=r_t.dtype),
         (delta_t, discount_t, lambda_, truncation_t),
         reverse=True,
     )
@@ -132,11 +135,11 @@ def batch_truncated_generalized_advantage_estimation(
     target_values = v_tm1 + advantage_t
 
     if not time_major:
-        advantage_t = jnp.transpose(advantage_t, (1, 0))
-        target_values = jnp.transpose(target_values, (1, 0))
+        advantage_t = jnp.moveaxis(advantage_t, 0, -1)
+        target_values = jnp.moveaxis(target_values, 0, -1)
 
     if standardize_advantages:
-        advantage_t = jax.nn.standardize(advantage_t, axis=(0, 1))
+        advantage_t = jax.nn.standardize(advantage_t, axis=tuple(range(advantage_t.ndim)))
 
     if stop_target_gradients:
         advantage_t = jax.lax.stop_gradient(advantage_t)

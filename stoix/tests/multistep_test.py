@@ -497,31 +497,83 @@ class TruncatedGeneralizedAdvantageEstimationTest(parameterized.TestCase):
             self.assertAlmostEqual(advantages[0, t], expected_td, places=3)
 
     def test_time_major_format(self) -> None:
-        """Test that time_major format produces correct results."""
-        # Use the non-JIT version directly
+        """Test time-major GAE with multiple batch axes.
+
+        This covers the generalized shape contract: [T, ...] for time-major and
+        [..., T] for batch-major, while preserving equivalence to a flattened
+        batch axis.
+        """
         gae_fn = batch_truncated_generalized_advantage_estimation
 
-        # Compute with batch-major (default)
-        batch_major_adv, batch_major_targets = gae_fn(
-            self.r_t, self.discount_t, 1.0, values=self.values, time_major=False
+        num_steps, num_envs, num_agents = 5, 2, 3
+        r_t = (
+            jnp.arange(num_steps * num_envs * num_agents, dtype=jnp.float32).reshape(
+                num_steps, num_envs, num_agents
+            )
+            / 10.0
         )
+        discount_t = jnp.full_like(r_t, 0.9)
+        v_tm1 = jnp.linspace(
+            -0.2,
+            0.4,
+            num_steps * num_envs * num_agents,
+            dtype=jnp.float32,
+        ).reshape(num_steps, num_envs, num_agents)
+        v_t = v_tm1 + 0.05
+        truncation_t = jnp.zeros_like(r_t).at[2, 1, 0].set(1.0)
 
-        # Transpose inputs for time-major
-        r_t_tm = jnp.transpose(self.r_t, (1, 0))
-        discount_t_tm = jnp.transpose(self.discount_t, (1, 0))
-        values_tm = jnp.transpose(self.values, (1, 0))
-
-        # Compute with time-major
         time_major_adv, time_major_targets = gae_fn(
-            r_t_tm, discount_t_tm, 1.0, values=values_tm, time_major=True
+            r_t,
+            discount_t,
+            0.95,
+            v_tm1=v_tm1,
+            v_t=v_t,
+            truncation_t=truncation_t,
+            time_major=True,
         )
 
-        # Results should match after transposing back
-        np.testing.assert_allclose(
-            batch_major_adv, jnp.transpose(time_major_adv, (1, 0)), atol=1e-6
+        flat_adv, flat_targets = gae_fn(
+            r_t.reshape(num_steps, num_envs * num_agents),
+            discount_t.reshape(num_steps, num_envs * num_agents),
+            0.95,
+            v_tm1=v_tm1.reshape(num_steps, num_envs * num_agents),
+            v_t=v_t.reshape(num_steps, num_envs * num_agents),
+            truncation_t=truncation_t.reshape(num_steps, num_envs * num_agents),
+            time_major=True,
+        )
+
+        batch_major_adv, batch_major_targets = gae_fn(
+            jnp.moveaxis(r_t, 0, -1),
+            jnp.moveaxis(discount_t, 0, -1),
+            0.95,
+            v_tm1=jnp.moveaxis(v_tm1, 0, -1),
+            v_t=jnp.moveaxis(v_t, 0, -1),
+            truncation_t=jnp.moveaxis(truncation_t, 0, -1),
+            time_major=False,
+        )
+
+        self._assert_gae_shapes(
+            time_major_adv, time_major_targets, (num_steps, num_envs, num_agents)
         )
         np.testing.assert_allclose(
-            batch_major_targets, jnp.transpose(time_major_targets, (1, 0)), atol=1e-6
+            time_major_adv.reshape(num_steps, num_envs * num_agents),
+            flat_adv,
+            atol=1e-6,
+        )
+        np.testing.assert_allclose(
+            time_major_targets.reshape(num_steps, num_envs * num_agents),
+            flat_targets,
+            atol=1e-6,
+        )
+        np.testing.assert_allclose(
+            time_major_adv,
+            jnp.moveaxis(batch_major_adv, -1, 0),
+            atol=1e-6,
+        )
+        np.testing.assert_allclose(
+            time_major_targets,
+            jnp.moveaxis(batch_major_targets, -1, 0),
+            atol=1e-6,
         )
 
 
